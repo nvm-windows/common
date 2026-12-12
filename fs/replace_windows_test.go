@@ -57,3 +57,61 @@ func TestReplaceExecutableCreatesTarget(t *testing.T) {
 		t.Fatalf("target content = %q, want %q", got, "new")
 	}
 }
+
+func TestWriteFileReplaceOverwritesRegular(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".nvmrc")
+	if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := WriteFileReplace(path, []byte("22.11.0"), 0o644); err != nil {
+		t.Fatalf("WriteFileReplace: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(got) != "22.11.0" {
+		t.Fatalf("content = %q, want %q", got, "22.11.0")
+	}
+}
+
+func TestWriteFileReplaceReplacesSymlinkDoesNotFollow(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "secret.txt")
+	link := filepath.Join(dir, ".nvmrc")
+	const secretBody = "token=keep-me\n"
+	if err := os.WriteFile(secret, []byte(secretBody), 0o644); err != nil {
+		t.Fatalf("WriteFile(secret): %v", err)
+	}
+	if err := os.Symlink(secret, link); err != nil {
+		t.Skipf("symlink not permitted: %v", err)
+	}
+
+	if err := WriteFileReplace(link, []byte("22.11.0"), 0o644); err != nil {
+		t.Fatalf("WriteFileReplace over symlink: %v", err)
+	}
+
+	gotSecret, err := os.ReadFile(secret)
+	if err != nil {
+		t.Fatalf("ReadFile(secret): %v", err)
+	}
+	if string(gotSecret) != secretBody {
+		t.Fatalf("symlink target mutated: got %q want %q", gotSecret, secretBody)
+	}
+
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("Lstat(.nvmrc): %v", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Fatal(".nvmrc is still a symlink after replace")
+	}
+	got, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatalf("ReadFile(.nvmrc): %v", err)
+	}
+	if string(got) != "22.11.0" {
+		t.Fatalf(".nvmrc content = %q, want %q", got, "22.11.0")
+	}
+}
