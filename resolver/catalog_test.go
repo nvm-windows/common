@@ -57,8 +57,49 @@ func TestParseIndexTabFiltersMajor(t *testing.T) {
 	body := []byte("version\tdate\tfiles\tnpm\tv8\tuv\tzlib\topenssl\tmodules\tlts\tsecurity\n" +
 		"v22.0.0\t2024-01-01\t-\t10.0.0\t-\t-\t-\t-\t-\tIron\t-\n" +
 		"v20.0.0\t2024-01-01\t-\t9.0.0\t-\t-\t-\t-\t-\tIron\t-\n")
-	got := parseIndexTab(body, map[string]bool{"22": true})
+	got, err := parseIndexTab(body, map[string]bool{"22": true})
+	if err != nil {
+		t.Fatalf("parseIndexTab: %v", err)
+	}
 	if len(got) != 1 || got[0][0] != "22.0.0" {
+		t.Fatalf("parseIndexTab = %#v", got)
+	}
+}
+
+func TestParseIndexTabReadsByHeaderName(t *testing.T) {
+	// Columns reordered + trailing sqlite (nodejs-dist-indexer#122 shape).
+	body := []byte("security\tlts\tnpm\tdate\tversion\tfiles\tv8\tuv\tzlib\topenssl\tmodules\tsqlite\n" +
+		"-\tJod\t10.9.0\t2024-10-01\tv22.11.0\twin-x64\t-\t-\t-\t-\t-\t3.46.0\n")
+	got, err := parseIndexTab(body, nil)
+	if err != nil {
+		t.Fatalf("parseIndexTab: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("len = %d, want 1", len(got))
+	}
+	row := got[0]
+	if row[0] != "22.11.0" || row[1] != "2024-10-01" || row[2] != "10.9.0" || row[3] != "Jod" || row[4] != "" {
+		t.Fatalf("row = %#v", row)
+	}
+}
+
+func TestParseIndexTabRejectsMissingRequiredHeader(t *testing.T) {
+	body := []byte("version\tdate\tfiles\tnpm\tv8\n" +
+		"v22.0.0\t2024-01-01\t-\t10.0.0\t-\n")
+	_, err := parseIndexTab(body, nil)
+	if err == nil || !strings.Contains(err.Error(), `missing required column "lts"`) {
+		t.Fatalf("error = %v, want missing lts", err)
+	}
+}
+
+func TestParseIndexTabAllowsTrailingSqliteColumn(t *testing.T) {
+	body := []byte("version\tdate\tfiles\tnpm\tv8\tuv\tzlib\topenssl\tmodules\tlts\tsecurity\tsqlite\n" +
+		"v22.4.0\t2024-01-01\t-\t10.0.0\t-\t-\t-\t-\t-\tIron\t-\t3.46.0\n")
+	got, err := parseIndexTab(body, nil)
+	if err != nil {
+		t.Fatalf("parseIndexTab: %v", err)
+	}
+	if len(got) != 1 || got[0][0] != "22.4.0" || got[0][3] != "Iron" {
 		t.Fatalf("parseIndexTab = %#v", got)
 	}
 }

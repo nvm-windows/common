@@ -39,27 +39,47 @@ func List(majors ...string) ([][]string, error) {
 
 	// Process-local memo: avoid repeat disk/network within TTL for the same mirrors.
 	if body, ok := catalogMemory(mirrors); ok {
-		return parseIndexTab(body, filter), nil
+		if parsed, err := parseIndexTab(body, filter); err == nil {
+			return parsed, nil
+		}
+		// Drop an unusable memoized body (schema drift / corruption).
+		clearCatalogMemory()
 	}
 
 	// Cache-first: newest on-disk index.tab across configured mirrors.
 	staleBody, staleMod, hasStale := loadNewestCachedIndex(mirrors)
 	if hasStale && time.Since(staleMod) < catalogCacheTTL {
-		setCatalogMemory(mirrors, staleBody)
-		return parseIndexTab(staleBody, filter), nil
+		if parsed, err := parseIndexTab(staleBody, filter); err == nil {
+			setCatalogMemory(mirrors, staleBody)
+			return parsed, nil
+		}
+		hasStale = false
 	}
 
 	body, err := fetchIndexTab(mirrors)
 	if err != nil {
 		if hasStale {
-			setCatalogMemory(mirrors, staleBody)
-			return parseIndexTab(staleBody, filter), nil
+			if parsed, parseErr := parseIndexTab(staleBody, filter); parseErr == nil {
+				setCatalogMemory(mirrors, staleBody)
+				return parsed, nil
+			}
+		}
+		return nil, err
+	}
+
+	parsed, err := parseIndexTab(body, filter)
+	if err != nil {
+		if hasStale {
+			if staleParsed, parseErr := parseIndexTab(staleBody, filter); parseErr == nil {
+				setCatalogMemory(mirrors, staleBody)
+				return staleParsed, nil
+			}
 		}
 		return nil, err
 	}
 
 	setCatalogMemory(mirrors, body)
-	return parseIndexTab(body, filter), nil
+	return parsed, nil
 }
 
 func majorFilter(majors ...string) (map[string]bool, error) {
@@ -98,6 +118,14 @@ func setCatalogMemory(mirrors []string, body []byte) {
 	catalogMemMirrors = mirrorCacheKey(mirrors)
 	catalogMemBody = append([]byte(nil), body...)
 	catalogMemAt = time.Now()
+}
+
+func clearCatalogMemory() {
+	catalogMemMu.Lock()
+	defer catalogMemMu.Unlock()
+	catalogMemBody = nil
+	catalogMemAt = time.Time{}
+	catalogMemMirrors = ""
 }
 
 func loadNewestCachedIndex(mirrors []string) (body []byte, mod time.Time, ok bool) {
@@ -229,27 +257,71 @@ func (e *DeadlineError) Unwrap() error {
 	return e.Err
 }
 
-func parseIndexTab(content []byte, filter map[string]bool) [][]string {
+// Required index.tab columns. Positions are resolved from the header row so
+// Node can append or reorder columns without breaking LTS/npm resolution
+// (nodejs/nodejs-dist-indexer#122).
+var indexTabRequiredColumns = []string{"version", "date", "npm", "lts", "security"}
+
+func indexTabColumnMap(headerLine string) (map[string]int, error) {
+	cols := strings.Split(headerLine, "\t")
+	out := make(map[string]int, len(cols))
+	for i, raw := range cols {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		if name == "" {
+			continue
+		}
+		if _, exists := out[name]; exists {
+			return nil, fmt.Errorf("index.tab header has duplicate column %q", name)
+		}
+		out[name] = i
+	}
+	for _, need := range indexTabRequiredColumns {
+		if _, ok := out[need]; !ok {
+			return nil, fmt.Errorf("index.tab header missing required column %q", need)
+		}
+	}
+	return out, nil
+}
+
+func parseIndexTab(content []byte, filter map[string]bool) ([][]string, error) {
 	versions := [][]string{}
 	rows := strings.Split(string(content), "\n")
-	headerSkipped := false
+
+	var col map[string]int
 	for _, row := range rows {
 		row = strings.TrimSpace(row)
 		if row == "" {
 			continue
 		}
 
-		if !headerSkipped {
-			headerSkipped = true
+		if col == nil {
+			mapped, err := indexTabColumnMap(row)
+			if err != nil {
+				return nil, err
+			}
+			col = mapped
 			continue
 		}
 
 		cols := strings.Split(row, "\t")
-		if len(cols) < 11 {
+		need := 0
+		for _, name := range indexTabRequiredColumns {
+			if col[name] > need {
+				need = col[name]
+			}
+		}
+		if len(cols) <= need {
 			continue
 		}
 
-		version := strings.TrimPrefix(strings.TrimSpace(cols[0]), "v")
+		cell := func(name string) string {
+			return strings.TrimSpace(cols[col[name]])
+		}
+
+		version := strings.TrimPrefix(cell("version"), "v")
+		if version == "" {
+			continue
+		}
 		major := strings.Split(version, ".")[0]
 		if filter != nil {
 			if _, ok := filter[major]; !ok {
@@ -257,12 +329,16 @@ func parseIndexTab(content []byte, filter map[string]bool) [][]string {
 			}
 		}
 
-		releaseDate := strings.TrimSpace(cols[1])
-		npmVersion := strings.TrimPrefix(strings.TrimSpace(cols[3]), "v")
-		lts := strings.TrimPrefix(strings.TrimSpace(cols[9]), "-")
-		security := strings.TrimPrefix(strings.TrimSpace(cols[10]), "-")
+		releaseDate := cell("date")
+		npmVersion := strings.TrimPrefix(cell("npm"), "v")
+		lts := strings.TrimPrefix(cell("lts"), "-")
+		security := strings.TrimPrefix(cell("security"), "-")
 
 		versions = append(versions, []string{version, releaseDate, npmVersion, lts, security})
 	}
-	return versions
+
+	if col == nil {
+		return nil, fmt.Errorf("index.tab is empty")
+	}
+	return versions, nil
 }
