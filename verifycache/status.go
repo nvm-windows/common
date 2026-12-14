@@ -3,6 +3,7 @@
 package verifycache
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +19,7 @@ type Status struct {
 	DataRoot            string
 	PubKeyPath          string
 	PubKeyPresent       bool
+	PubKeyMatchesLive   bool // disk pubkey.cer equals live NCrypt export (nvm#1591)
 	KeyContainerPresent bool
 	CacheEntryCount     int
 	CachedPaths         []string
@@ -62,8 +64,6 @@ func CollectStatus(dataRoot string) (Status, error) {
 		}
 	}
 
-	status.Degraded = !status.PubKeyPresent
-
 	keyName, err := loadKeyContainerName(dataRoot)
 	if err != nil {
 		return status, err
@@ -72,8 +72,21 @@ func CollectStatus(dataRoot string) (Status, error) {
 	key, err := openPersistedKey(keyName)
 	if err == nil {
 		status.VerifyKeyOpen = true
+		if status.PubKeyPresent {
+			diskBlob, readErr := os.ReadFile(status.PubKeyPath)
+			exported, expErr := exportECCPublicBlob(key.handle)
+			if readErr == nil && expErr == nil {
+				status.PubKeyMatchesLive = bytes.Equal(exported, diskBlob)
+			}
+		} else {
+			status.PubKeyMatchesLive = true
+		}
 		key.Close()
+	} else if !status.PubKeyPresent {
+		status.PubKeyMatchesLive = true
 	}
+
+	status.Degraded = !status.PubKeyPresent || (status.VerifyKeyOpen && status.PubKeyPresent && !status.PubKeyMatchesLive)
 	return status, nil
 }
 
@@ -119,10 +132,13 @@ func verifyKeyDoctorNote() string {
 }
 
 func pubkeyDoctorLine(status Status) string {
-	if status.PubKeyPresent {
-		return "present (" + status.PubKeyPath + ")"
+	if !status.PubKeyPresent {
+		return "missing (" + status.PubKeyPath + ")"
 	}
-	return "missing (" + status.PubKeyPath + ")"
+	if status.VerifyKeyOpen && !status.PubKeyMatchesLive {
+		return "MISMATCH live key — stale pubkey.cer (run nvm doctor --autofix) (" + status.PubKeyPath + ")"
+	}
+	return "present (" + status.PubKeyPath + ")"
 }
 
 func cacheRegistryLine() string {

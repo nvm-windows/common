@@ -68,6 +68,8 @@ func exportPublicKey(key verifyKey, pubKeyPath string) error {
 		return fmt.Errorf("verify key handle is invalid")
 	}
 
+	clearLiveBound()
+
 	blob, err := exportECCPublicBlob(key.handle)
 	if err != nil {
 		return err

@@ -84,6 +84,46 @@ func TestEnsureVerifyKeyIdempotent(t *testing.T) {
 	}
 }
 
+// Regression nvm#1591: pubkey.cer + pubkey.sha256 agree with each other but not
+// the live NCrypt key. EnsureVerifyKey must rewrite disk from the live export.
+func TestEnsureVerifyKeyRebindsStalePubKeyWithMatchingFingerprint(t *testing.T) {
+	dataRoot := t.TempDir()
+	if err := EnsureVerifyKey(dataRoot); err != nil {
+		t.Fatalf("EnsureVerifyKey(initial) error = %v", err)
+	}
+	live, err := os.ReadFile(PubKeyPath(dataRoot))
+	if err != nil {
+		t.Fatalf("ReadFile(live) error = %v", err)
+	}
+	if len(live) < 2 {
+		t.Fatalf("live pubkey too short: %d", len(live))
+	}
+
+	stale := append([]byte(nil), live...)
+	stale[len(stale)-1] ^= 0xff
+	if err := os.WriteFile(PubKeyPath(dataRoot), stale, 0o644); err != nil {
+		t.Fatalf("WriteFile(stale) error = %v", err)
+	}
+	if err := writePubKeyFingerprint(dataRoot, stale); err != nil {
+		t.Fatalf("writePubKeyFingerprint(stale) error = %v", err)
+	}
+	clearLiveBound()
+
+	if err := EnsureVerifyKey(dataRoot); err != nil {
+		t.Fatalf("EnsureVerifyKey(rebind) error = %v", err)
+	}
+	got, err := os.ReadFile(PubKeyPath(dataRoot))
+	if err != nil {
+		t.Fatalf("ReadFile(rebound) error = %v", err)
+	}
+	if string(got) != string(live) {
+		t.Fatal("EnsureVerifyKey did not restore pubkey.cer from live NCrypt key")
+	}
+	if err := assertPubKeyFingerprint(dataRoot, got); err != nil {
+		t.Fatalf("fingerprint after rebind: %v", err)
+	}
+}
+
 func TestEnsureVerifyKeyRepairsMissingPubKey(t *testing.T) {
 	dataRoot := t.TempDir()
 

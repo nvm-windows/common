@@ -108,14 +108,30 @@ func TestWriteDoctorReportDegraded(t *testing.T) {
 func TestWriteDoctorReportOpenVerifyKeyOmitsNote(t *testing.T) {
 	var buf bytes.Buffer
 	WriteDoctorReport(&buf, Status{
-		PubKeyPath:    `C:\nvm\.verify\pubkey.cer`,
-		PubKeyPresent: true,
-		VerifyKeyName: defaultKeyName,
-		VerifyKeyOpen: true,
+		PubKeyPath:        `C:\nvm\.verify\pubkey.cer`,
+		PubKeyPresent:     true,
+		PubKeyMatchesLive: true,
+		VerifyKeyName:     defaultKeyName,
+		VerifyKeyOpen:     true,
 	})
 	out := buf.String()
 	if strings.Contains(out, "Verify key") || strings.Contains(out, "NVM4312") {
 		t.Fatalf("WriteDoctorReport() = %q, want no missing-key note", out)
+	}
+}
+
+func TestWriteDoctorReportPubKeyLiveMismatch(t *testing.T) {
+	var buf bytes.Buffer
+	WriteDoctorReport(&buf, Status{
+		PubKeyPath:        `C:\nvm\.verify\pubkey.cer`,
+		PubKeyPresent:     true,
+		PubKeyMatchesLive: false,
+		VerifyKeyOpen:     true,
+		Degraded:          true,
+	})
+	out := buf.String()
+	if !strings.Contains(out, "MISMATCH") || !strings.Contains(out, "doctor --autofix") {
+		t.Fatalf("WriteDoctorReport() = %q, want live-key mismatch guidance", out)
 	}
 }
 
