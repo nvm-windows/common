@@ -17,6 +17,20 @@ import (
 
 const verifyCacheRootSuffix = "/VerifyCache"
 
+// SetupProgressHook records installer signing steps when the CLI sets it.
+var SetupProgressHook func(step, version, nodePath string)
+
+func writeSetupProgress(step, version, nodePath string) {
+	if SetupProgressHook != nil {
+		SetupProgressHook(step, version, nodePath)
+	}
+}
+
+func versionFromNodePath(nodeExePath string) string {
+	dir := filepath.Base(filepath.Dir(nodeExePath))
+	return strings.TrimPrefix(strings.ToLower(dir), "v")
+}
+
 // SignNodeCache verifies nodeExePath and writes a TPM-signed HKCU cache entry.
 func SignNodeCache(nodeExePath string) error {
 	return SignNodeCacheWithSigners(nodeExePath, verify.EffectiveAllowedSigners(settings.Global().AllowedSigners))
@@ -203,10 +217,13 @@ func prewarmVerifyCache(allInstalled bool, allowedSigners []string) error {
 
 	var firstErr error
 	for _, target := range targets {
+		version := versionFromNodePath(target)
+		writeSetupProgress("sign", version, target)
 		if err := signNodeCache(target, allowedSigners); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		versionDir := filepath.Dir(target)
+		writeSetupProgress("sign.scripts", version, target)
 		if err := SignVersionScripts(versionDir); err != nil && firstErr == nil {
 			firstErr = err
 		}
